@@ -57,6 +57,8 @@ export interface Reservation {
   hostNote?: string;
   createdAt: string;
   updatedAt: string;
+  // Guest data for easier access
+  guest?: Guest;
 }
 
 export interface Message {

@@ -69,6 +69,15 @@ export interface HostawayReservation {
   customFieldValues?: any[];
   reservationFees?: any[];
   reservationUnit?: any[];
+  // Guest data embedded in reservation
+  guestFirstName?: string;
+  guestLastName?: string;
+  guestEmail?: string;
+  guestPhone?: string;
+  guestPicture?: string;
+  guestCity?: string;
+  guestCountry?: string;
+  guestExternalAccountId?: string;
 }
 
 export interface HostawayGuest {

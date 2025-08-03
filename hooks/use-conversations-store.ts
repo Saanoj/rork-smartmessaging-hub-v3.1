@@ -27,21 +27,11 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
     retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 30000),
   });
 
-  const guestsQuery = trpc.hostaway.guests.list.useQuery({
-    limit: 50,
-    offset: 0,
-  }, {
-    enabled: !!conversationsQuery.data?.conversations?.length,
-    staleTime: 5 * 60 * 1000, // 5 minutes
-    retry: (failureCount, error) => {
-      console.log(`🔄 Guests query retry ${failureCount}:`, error);
-      return failureCount < 3;
-    },
-    retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 30000),
-  });
-
+  // NOTE: According to Hostaway API docs, there's no separate /guests endpoint
+  // Guest data comes from reservation objects and conversation objects
+  // We'll extract guest data from reservations instead
   const reservationsQuery = trpc.hostaway.reservations.list.useQuery({
-    limit: 50,
+    limit: 100, // Get more reservations to have better guest coverage
     offset: 0,
   }, {
     enabled: !!conversationsQuery.data?.conversations?.length,
@@ -62,14 +52,6 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
       conversationsCount: conversationsQuery.data?.conversations?.length || 0,
       firstConversation: conversationsQuery.data?.conversations?.[0],
     },
-    guests: {
-      isLoading: guestsQuery.isLoading,
-      isError: guestsQuery.isError,
-      error: guestsQuery.error,
-      dataExists: !!guestsQuery.data,
-      guestsCount: guestsQuery.data?.guests?.length || 0,
-      firstGuest: guestsQuery.data?.guests?.[0],
-    },
     reservations: {
       isLoading: reservationsQuery.isLoading,
       isError: reservationsQuery.isError,
@@ -81,7 +63,6 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
 
   // Raw data from queries
   const rawConversations = conversationsQuery.data?.conversations || [];
-  const rawGuests = guestsQuery.data?.guests || [];
   const rawReservations = reservationsQuery.data?.reservations || [];
 
   console.log('🔍 RAW QUERY DATA:', {
@@ -96,38 +77,41 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
         guestIdRaw: JSON.stringify(c.guestId),
       }))
     },
-    guests: {
-      data: guestsQuery.data,
-      guestCount: guestsQuery.data?.guests?.length,
-      firstGuest: guestsQuery.data?.guests?.[0],
-      guestIds: guestsQuery.data?.guests?.slice(0, 5).map(g => ({
-        id: g.id,
-        idType: typeof g.id,
-        idString: String(g.id),
-        fullName: g.fullName
-      }))
+    reservations: {
+      data: reservationsQuery.data,
+      reservationsCount: reservationsQuery.data?.reservations?.length || 0,
+      firstReservation: reservationsQuery.data?.reservations?.[0],
     }
   });
 
   console.log('🚦 QUERY ENABLE STATUS:', {
     conversationsData: !!conversationsQuery.data,
     conversationsLength: conversationsQuery.data?.conversations?.length,
-    guestsEnabled: !!conversationsQuery.data?.conversations?.length,
     reservationsEnabled: !!conversationsQuery.data?.conversations?.length,
+    reservationsCount: reservationsQuery.data?.reservations?.length,
   });
 
   // Create lookup maps using useMemo to prevent re-computation
   const guestMap = useMemo(() => {
     const map = new Map<string, Guest>();
-    rawGuests.forEach(guest => {
-      const normalizedId = guest.id.toString().trim();
-      console.log(`📌 Adding guest to map: key="${normalizedId}", guest="${guest.fullName}"`);
-      if (normalizedId && normalizedId !== '0') {
-        map.set(normalizedId, guest);
-        // Also add without leading zeros for better matching
-        const withoutZeros = normalizedId.replace(/^0+/, '') || '0';
-        if (withoutZeros !== normalizedId && withoutZeros !== '0') {
-          map.set(withoutZeros, guest);
+    rawReservations.forEach(reservation => {
+      // Extract guest data from reservation
+      const guest = reservation.guest;
+      if (guest) {
+        const normalizedId = guest.id.toString().trim();
+        console.log(`📌 Adding guest to map: key="${normalizedId}", guest="${guest.fullName}"`);
+        if (normalizedId && normalizedId !== '0') {
+          map.set(normalizedId, guest);
+          // Also add without leading zeros for better matching
+          const withoutZeros = normalizedId.replace(/^0+/, '') || '0';
+          if (withoutZeros !== normalizedId && withoutZeros !== '0') {
+            map.set(withoutZeros, guest);
+          }
+          // Add with leading zeros for different ID formats
+          const withLeadingZeros = normalizedId.padStart(3, '0');
+          if (withLeadingZeros !== normalizedId) {
+            map.set(withLeadingZeros, guest);
+          }
         }
       }
     });
@@ -152,7 +136,7 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
     });
     
     return map;
-  }, [rawGuests]);
+  }, [rawReservations]);
 
   const reservationMap = useMemo(() => {
     const map = new Map<string, Reservation>();
@@ -164,6 +148,11 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
         const withoutZeros = normalizedId.replace(/^0+/, '') || '0';
         if (withoutZeros !== normalizedId && withoutZeros !== '0') {
           map.set(withoutZeros, reservation);
+        }
+        // Add with leading zeros for different ID formats
+        const withLeadingZeros = normalizedId.padStart(3, '0');
+        if (withLeadingZeros !== normalizedId) {
+          map.set(withLeadingZeros, reservation);
         }
       }
     });
@@ -188,7 +177,32 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
         const normalizedId = String(c.guestId).trim().replace(/^0+/, '') || '0';
         guest = guestMap.get(normalizedId);
       }
-      const reservation = c.reservationId ? reservationMap.get(c.reservationId) : undefined;
+      if (!guest && c.guestId) {
+        // Try with leading zeros
+        const withZeros = String(c.guestId).trim().padStart(3, '0');
+        guest = guestMap.get(withZeros);
+      }
+      
+      // Try multiple lookup strategies to find the reservation
+      let reservation = c.reservationId ? reservationMap.get(c.reservationId) : undefined;
+      if (!reservation && c.reservationId) {
+        // Try string conversion
+        reservation = reservationMap.get(String(c.reservationId));
+      }
+      if (!reservation && c.reservationId) {
+        // Try trimmed string
+        reservation = reservationMap.get(String(c.reservationId).trim());
+      }
+      if (!reservation && c.reservationId) {
+        // Try normalized ID (remove leading zeros)
+        const normalizedId = String(c.reservationId).trim().replace(/^0+/, '') || '0';
+        reservation = reservationMap.get(normalizedId);
+      }
+      if (!reservation && c.reservationId) {
+        // Try with leading zeros
+        const withZeros = String(c.reservationId).trim().padStart(3, '0');
+        reservation = reservationMap.get(withZeros);
+      }
       
       if (index < 3) {
         const normalizedGuestId = c.guestId?.toString().trim();
@@ -209,6 +223,7 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
             stringLookup: guestMap.has(String(c.guestId)),
             normalizedLookup: normalizedGuestId ? guestMap.has(normalizedGuestId) : false,
             trimmedLookup: guestMap.has(String(c.guestId).trim()),
+            withZerosLookup: guestMap.has(String(c.guestId).trim().padStart(3, '0')),
             availableKeys: Array.from(guestMap.keys()).slice(0, 10),
             keyComparison: Array.from(guestMap.keys()).slice(0, 5).map(key => ({
               mapKey: key,
@@ -217,12 +232,19 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
               conversationKeyType: typeof c.guestId,
               exactMatch: key === String(c.guestId),
               trimmedMatch: key === String(c.guestId).trim(),
+              normalizedMatch: key === String(c.guestId).trim().replace(/^0+/, '') || '0',
+              withZerosMatch: key === String(c.guestId).trim().padStart(3, '0'),
             })),
           },
           foundGuest: {
             exists: !!guest,
             fullName: guest?.fullName,
             id: guest?.id,
+          },
+          foundReservation: {
+            exists: !!reservation,
+            id: reservation?.id,
+            checkIn: reservation?.checkIn,
           },
           finalGuestName: guest?.fullName ?? c.guestName ?? 'Guest',
         });
@@ -250,7 +272,6 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
     if (rawConversations.length > 0) {
       console.log('✅ Data loaded:', {
         conversations: rawConversations.length,
-        guests: rawGuests.length,
         reservations: rawReservations.length,
         joinedConversations: conversations.length
       });
@@ -266,7 +287,7 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
       }));
       console.log('🔗 Join results:', debugData);
     }
-  }, [rawConversations.length, rawGuests.length, rawReservations.length, conversations.length]);
+  }, [rawConversations.length, rawReservations.length, conversations.length]);
 
   // Mark conversation as read - this only affects local messages state
   const markConversationAsRead = (conversationId: string) => {
@@ -301,12 +322,11 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
     guests: Object.fromEntries(guestMap),
     reservations: Object.fromEntries(reservationMap),
     messages,
-    isLoading: conversationsQuery.isLoading || guestsQuery.isLoading || reservationsQuery.isLoading,
-    isInitialized: !conversationsQuery.isLoading && !guestsQuery.isLoading && !reservationsQuery.isLoading && conversations.length > 0,
-    hasError: conversationsQuery.error || guestsQuery.error || reservationsQuery.error,
+    isLoading: conversationsQuery.isLoading || reservationsQuery.isLoading,
+    isInitialized: !conversationsQuery.isLoading && !reservationsQuery.isLoading && conversations.length > 0,
+    hasError: conversationsQuery.error || reservationsQuery.error,
     errors: {
       conversations: conversationsQuery.error,
-      guests: guestsQuery.error,
       reservations: reservationsQuery.error,
     },
     markConversationAsRead,
@@ -316,7 +336,6 @@ export const [ConversationsProvider, useConversations] = createContextHook(() =>
       try {
         const results = await Promise.allSettled([
           conversationsQuery.refetch(),
-          guestsQuery.refetch(),
           reservationsQuery.refetch()
         ]);
         

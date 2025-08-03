@@ -106,6 +106,7 @@ export class HostawayApiService {
         offset,
       };
       
+      // CRITICAL: These parameters are essential for complete data
       if (includeResources) {
         params.includeResources = 1;
       }
@@ -133,7 +134,10 @@ export class HostawayApiService {
           channelId: c.channelId,
           channelName: c.channelName,
           hasLastMessage: !!c.lastMessage,
-          lastMessageLength: c.lastMessage?.length || 0
+          lastMessageLength: c.lastMessage?.length || 0,
+          reservationId: c.reservationId,
+          listingId: c.listingId,
+          listingName: c.listingName
         }))
       });
 

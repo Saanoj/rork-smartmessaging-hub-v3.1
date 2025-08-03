@@ -47,12 +47,19 @@ export function transformConversation(hostawayConv: HostawayConversation): Conve
     formattedTimestamp = new Date().toISOString();
   }
   
+  // Normalize IDs consistently - this is critical for data joining
+  const normalizedGuestId = normalizeId(hostawayConv.guestId);
+  const normalizedReservationId = normalizeId(hostawayConv.reservationId);
+  const normalizedListingId = normalizeId(hostawayConv.listingId);
+  
   // Debug logging for first few conversations only
   if (parseInt(normalizeId(hostawayConv.id)) <= 3) {
     console.log('🔄 Transforming conversation:', {
       id: hostawayConv.id,
       guestId: hostawayConv.guestId,
+      guestIdNormalized: normalizedGuestId,
       reservationId: hostawayConv.reservationId,
+      reservationIdNormalized: normalizedReservationId,
       guestName: hostawayConv.guestName,
       lastMessage: hostawayConv.lastMessage,
       updatedOn: hostawayConv.updatedOn,
@@ -64,11 +71,11 @@ export function transformConversation(hostawayConv: HostawayConversation): Conve
   
   const result = {
     id: normalizeId(hostawayConv.id),
-    guestId: normalizeId(hostawayConv.guestId),
+    guestId: normalizedGuestId,
     guestName: nilToUndef(hostawayConv.guestName) ?? 'Guest',
-    listingId: normalizeId(hostawayConv.listingId),
+    listingId: normalizedListingId,
     listingName: hostawayConv.listingName || '',
-    reservationId: nilToUndef(hostawayConv.reservationId)?.toString() || '',
+    reservationId: normalizedReservationId,
     platform: CHANNEL_MAPPING[hostawayConv.channelId] || CHANNEL_MAPPING[hostawayConv.channelName as any] || (hostawayConv.channelName?.toLowerCase() as Platform) || 'direct',
     lastMessage: nilToUndef(hostawayConv.lastMessage) || 'No messages yet',
     lastMessageDate: formattedTimestamp,
@@ -83,13 +90,21 @@ export function transformConversation(hostawayConv: HostawayConversation): Conve
     console.log('🔄 TRANSFORMER OUTPUT:', {
       input: {
         id: hostawayConv.id,
+        guestId: hostawayConv.guestId,
         guestName: hostawayConv.guestName,
         lastMessage: hostawayConv.lastMessage,
       },
       output: {
         id: result.id,
+        guestId: result.guestId,
         guestName: result.guestName,
         lastMessage: result.lastMessage,
+      },
+      idNormalization: {
+        originalGuestId: hostawayConv.guestId,
+        normalizedGuestId: result.guestId,
+        originalReservationId: hostawayConv.reservationId,
+        normalizedReservationId: result.reservationId,
       },
       nilToUndefWorking: {
         guestNameWasNull: hostawayConv.guestName === null,
@@ -99,7 +114,7 @@ export function transformConversation(hostawayConv: HostawayConversation): Conve
       }
     });
   }
-
+  
   return result;
 }
 
@@ -153,8 +168,11 @@ export function transformGuest(hostawayGuest: HostawayGuest): Guest {
   const lastName = nilToUndef(hostawayGuest.lastName) || '';
   const fullName = `${firstName} ${lastName}`.trim() || 'Guest';
 
+  // Normalize ID consistently - this is critical for data joining
+  const normalizedId = normalizeId(hostawayGuest.id);
+
   const result = {
-    id: normalizeId(hostawayGuest.id),
+    id: normalizedId,
     firstName,
     lastName,
     fullName,
@@ -192,6 +210,12 @@ export function transformGuest(hostawayGuest: HostawayGuest): Guest {
       id: result.id,
       idType: typeof result.id,
       fullName: result.fullName,
+    },
+    idNormalization: {
+      originalId: hostawayGuest.id,
+      normalizedId: result.id,
+      originalType: typeof hostawayGuest.id,
+      normalizedType: typeof result.id,
     }
   });
 
@@ -213,13 +237,48 @@ export function transformReservation(hostawayRes: HostawayReservation): Reservat
     return stringValue || '0';
   };
 
-  return {
-    id: safeToString(hostawayRes.id),
-    conversationId: hostawayRes.conversationId ? safeToString(hostawayRes.conversationId) : undefined,
-    guestId: safeToString(hostawayRes.guestId),
-    listingId: safeToString(hostawayRes.listingId),
+  // Normalize IDs consistently - this is critical for data joining
+  const normalizedId = normalizeId(hostawayRes.id);
+  const normalizedGuestId = normalizeId(hostawayRes.guestId);
+  const normalizedListingId = normalizeId(hostawayRes.listingId);
+  const normalizedConversationId = hostawayRes.conversationId ? normalizeId(hostawayRes.conversationId) : undefined;
+
+  // Extract guest data from reservation
+  const guest: Guest | undefined = hostawayRes.guestFirstName || hostawayRes.guestLastName ? {
+    id: normalizedGuestId,
+    firstName: nilToUndef(hostawayRes.guestFirstName) || '',
+    lastName: nilToUndef(hostawayRes.guestLastName) || '',
+    fullName: `${nilToUndef(hostawayRes.guestFirstName) || ''} ${nilToUndef(hostawayRes.guestLastName) || ''}`.trim() || 'Guest',
+    email: nilToUndef(hostawayRes.guestEmail) || '',
+    phone: nilToUndef(hostawayRes.guestPhone) || '',
+    nationality: nilToUndef(hostawayRes.guestCountry) || '',
+    language: 'en', // Default language
+    profilePictureUrl: nilToUndef(hostawayRes.guestPicture),
+    avatar: nilToUndef(hostawayRes.guestPicture),
+    verificationStatus: {
+      email: false, // Not available in reservation data
+      phone: false,
+      government: false,
+      platform: false,
+    },
+    totalStays: 0, // Not available in reservation data
+    averageRating: 0, // Not available in reservation data
+    createdAt: hostawayRes.insertedOn || new Date().toISOString(),
+    updatedAt: hostawayRes.updatedOn || new Date().toISOString(),
+    metadata: {
+      externalAccountId: nilToUndef(hostawayRes.guestExternalAccountId),
+      city: nilToUndef(hostawayRes.guestCity),
+      country: nilToUndef(hostawayRes.guestCountry),
+    },
+  } : undefined;
+
+  const result = {
+    id: normalizedId,
+    conversationId: normalizedConversationId,
+    guestId: normalizedGuestId,
+    listingId: normalizedListingId,
     platform: CHANNEL_MAPPING[hostawayRes.channelId] || 'direct',
-    platformReservationId: hostawayRes.channelReservationId || safeToString(hostawayRes.id),
+    platformReservationId: hostawayRes.channelReservationId || normalizedId,
     status: mapReservationStatus(hostawayRes.status),
     checkIn: hostawayRes.arrivalDate,
     checkOut: hostawayRes.departureDate,
@@ -241,7 +300,35 @@ export function transformReservation(hostawayRes: HostawayReservation): Reservat
     hostNote: hostawayRes.hostNote || undefined,
     createdAt: hostawayRes.insertedOn || new Date().toISOString(),
     updatedAt: hostawayRes.updatedOn || new Date().toISOString(),
+    // Add guest data to reservation for easier access
+    guest,
   };
+
+  console.log('🔄 TRANSFORMING RESERVATION:', {
+    input: {
+      id: hostawayRes.id,
+      guestId: hostawayRes.guestId,
+      conversationId: hostawayRes.conversationId,
+      guestFirstName: hostawayRes.guestFirstName,
+      guestLastName: hostawayRes.guestLastName,
+    },
+    output: {
+      id: result.id,
+      guestId: result.guestId,
+      conversationId: result.conversationId,
+      hasGuest: !!result.guest,
+    },
+    idNormalization: {
+      originalId: hostawayRes.id,
+      normalizedId: result.id,
+      originalGuestId: hostawayRes.guestId,
+      normalizedGuestId: result.guestId,
+      originalConversationId: hostawayRes.conversationId,
+      normalizedConversationId: result.conversationId,
+    }
+  });
+
+  return result;
 }
 
 /**
